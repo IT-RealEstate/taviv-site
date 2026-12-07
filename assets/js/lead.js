@@ -1,19 +1,3 @@
-/*
- * One submission contract for every website entry point (/check/ and /assistant/).
- *
- * The lead counts as saved ONLY when the backend answers ok:true for the same lead_id.
- * Backend answers (Apps Script, response contract 2026-11-16):
- *   saved          { ok:true,  status:'saved',         duplicate:false, lead_id, event_id, saved_at }
- *   already saved  { ok:true,  status:'already_saved', duplicate:true,  lead_id, event_id }
- *   rejected       { ok:false, status:'rejected', code }        – do not retry as is
- *   failed         { ok:false, status:'failed',   code }        – safe to retry, same lead_id
- * The older backend (code 2026-09-13.1) answers { ok, duplicate, lead_id } without status or
- * event_id; that is still read as saved / already saved, just without a Meta event id.
- *
- * Retries always resend the SAME body (same lead_id), so the backend stores one row at most.
- * The Meta "Lead" event in the browser fires only after a confirmed save, with the event id
- * the server generated, so the browser and server copies are deduplicated by Meta.
- */
 window.TAVIV_LEAD = (function () {
   'use strict';
 
@@ -25,6 +9,17 @@ window.TAVIV_LEAD = (function () {
   var RETRYABLE = ['server_busy', 'server_error', 'rate_limited', 'network', 'timeout', 'http_error', 'bad_response'];
 
   function cfg() { return window.INTAKE_CONFIG || {}; }
+
+  function googleAdsForSubmission(body) {
+    try {
+      var consent = window.TAVIV_CONSENT;
+      if (!consent || typeof consent.googleAds !== 'function' || !consent.googleAds() ||
+          typeof consent.trackGoogleLead !== 'function' || cfg().mode !== 'live' || body.is_test ||
+          /(?:^|[?&])tv_test=1(?:&|$)/.test(window.location.search) || isTest() ||
+          ['check', 'assistant'].indexOf(body.entry_point) === -1) return null;
+      return consent;
+    } catch (e) { return null; }
+  }
 
   function interpret(json, leadId) {
     if (!json || typeof json !== 'object') return { state: 'failed', code: 'bad_response', retryable: true };
@@ -45,7 +40,7 @@ window.TAVIV_LEAD = (function () {
     return { state: retry ? 'failed' : 'rejected', code: code, retryable: retry };
   }
 
-  function postOnce(body) {
+  function postOnce(body, googleConsent) {
     var url = cfg().endpointUrl;
     if (!url || typeof fetch !== 'function' || typeof AbortController !== 'function') {
       return Promise.resolve({ state: 'failed', code: 'transport_unavailable', retryable: false });
@@ -60,7 +55,14 @@ window.TAVIV_LEAD = (function () {
     }).then(function (response) {
       window.clearTimeout(timer);
       if (!response.ok) return { state: 'failed', code: 'http_error', retryable: true };
-      return response.json().then(function (json) { return interpret(json, body.lead_id); },
+      return response.json().then(function (json) {
+        var result = interpret(json, body.lead_id);
+        if (googleConsent && result.state === 'saved' && result.eventId &&
+            json.status === 'saved' && json.duplicate === false && googleAdsForSubmission(body) === googleConsent) {
+          try { googleConsent.trackGoogleLead(result.eventId, body.entry_point); } catch (e) {}
+        }
+        return result;
+      },
         function () { return { state: 'failed', code: 'bad_response', retryable: true }; });
     }, function (error) {
       window.clearTimeout(timer);
@@ -69,12 +71,12 @@ window.TAVIV_LEAD = (function () {
     });
   }
 
-  // one automatic retry for transient failures, with the same body. Never rejects.
   function submit(body) {
-    return postOnce(body).then(function (first) {
+    var googleConsent = googleAdsForSubmission(body);
+    return postOnce(body, googleConsent).then(function (first) {
       if (first.state !== 'failed' || !first.retryable) return first;
       return new Promise(function (resolve) {
-        window.setTimeout(function () { postOnce(body).then(resolve); }, RETRY_DELAY_MS);
+        window.setTimeout(function () { postOnce(body, googleConsent).then(resolve); }, RETRY_DELAY_MS);
       });
     });
   }
@@ -83,7 +85,6 @@ window.TAVIV_LEAD = (function () {
     try { return JSON.parse(window.sessionStorage.getItem(FIRED_KEY) || '[]'); } catch (e) { return []; }
   }
 
-  // after a confirmed save: the browser copy of the conversion, once per event id
   function afterSave(result, leadId) {
     if (!result || (result.state !== 'saved' && result.state !== 'already_saved')) return false;
     if (!result.eventId) return false;
@@ -96,14 +97,12 @@ window.TAVIV_LEAD = (function () {
     return true;
   }
 
-  // advertising fields travel with the lead only when the visitor agreed to them
   function adFields() {
     var C = window.TAVIV_CONSENT;
     if (C && typeof C.adLeadFields === 'function') return C.adLeadFields();
     return { ad_consent: 'unset', ad_consent_version: '' };
   }
 
-  // a test inquiry is labelled so it never reaches follow-up, reports or Meta's live data
   function isTest() {
     try {
       if (/(^|[?&])tv_test=1(&|$)/.test(window.location.search)) window.sessionStorage.setItem('tv_test', '1');
@@ -121,7 +120,6 @@ window.TAVIV_LEAD = (function () {
     return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || coarse ? 'mobile_browser' : 'desktop_browser';
   }
 
-  // with the fields the measurement layer needs; the copy for Taviv App leaves them out
   function withMeasurement(payload) {
     var out = {};
     var k;
@@ -142,7 +140,6 @@ window.TAVIV_LEAD = (function () {
     return out;
   }
 
-  // the measurement enum for an error shown to the visitor
   function errorCode(result) {
     if (!result) return 'unknown_safe';
     if (result.code === 'timeout') return 'network_timeout';

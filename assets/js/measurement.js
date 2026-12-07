@@ -4,32 +4,36 @@
   var SCHEMA_VERSION = 'taviv_measurement_v1';
   var CONTENT_VERSION = 'site_2026_09_09_1';
   var TEST_MODE = window.TAVIV_MEASUREMENT_TEST_MODE === true;
+  var GOOGLE_ADS_ENABLED = false;
+  var GOOGLE_ADS_ID = 'AW-18561832641';
+  var GOOGLE_ADS_LABEL = 'arJxCIGSxcMdEMGt_JJF';
+  var GOOGLE_ADS_CONSENT_VERSION = '2026-12-02.1';
+  var GOOGLE_CLICK_KEY = 'tv_google_ads_click';
+  var GOOGLE_CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+  var googleAdsReady = null;
+  var googleAdsConfigured = false;
+  var googleAdsGranted = false;
+  var googleLeadIds = new Set();
   var TEST_EVENTS = [];
   var onceSeen = {};
   var recentSeen = {};
   var eventIdsSeen = {};
   var MAX_SEEN = 300;
 
-  // Microsoft Clarity: masking Strict and cookies off in the Clarity project settings.
-  // It loads only after the visitor agrees in the banner (privacy policy, section 16).
-  // The id is public (it appears in the page anyway); it is not a key.
   var CLARITY_PROJECT_ID = 'zbeqvw0p4u';
   var CONSENT_KEY = 'tv_measure_consent';
-  // 2026-11-16.1: two separate choices — usage measurement (Clarity) and advertising (Meta).
-  // A record from an older version is ignored, so the visitor is asked again.
   var CONSENT_VERSION = '2026-11-16.1';
   var AD_LEADS_KEY = 'tv_ad_leads';          // lead ids sent to Meta with consent, for withdrawal
   var AD_LEADS_MAX_DAYS = 90;
 
-  // Meta dataset (Pixel) id. Public by design (it appears in the page anyway); it is not a key.
-  // Empty = the Pixel never loads and nothing is sent to Meta from the browser.
   var META_PIXEL_ID = '1669575897913253';
 
   var FEATURE_FLAGS = {
     ga4: false,
     clarity: /^[a-z0-9]{6,16}$/.test(CLARITY_PROJECT_ID),
     meta_pixel: /^[0-9]{10,20}$/.test(META_PIXEL_ID),
-    google_ads: false
+    google_ads: GOOGLE_ADS_ENABLED &&
+      /^AW-[0-9]{6,20}$/.test(GOOGLE_ADS_ID) && /^[A-Za-z0-9_-]{5,80}$/.test(GOOGLE_ADS_LABEL)
   };
   if (Object.freeze) Object.freeze(FEATURE_FLAGS);
 
@@ -57,7 +61,6 @@
     source_page: ['home', 'damage', 'check', 'assistant', 'legal', 'not_found'],
     landing_path: ['home', 'damage', 'check'],
     cta_location: ['header', 'hero', 'mid', 'pricing', 'faq', 'closing', 'sticky_mobile', 'success', 'assistant'],
-    // the assistant: which kind of damage, which general stage, which screen
     damage_case: ['roof', 'fire', 'pipes', 'structural', 'neighbor', 'burglary', 'business', 'shared', 'unsure'],
     case_stage: ['now', 'checked', 'returned', 'dispute'],
     assistant_step: ['picker', 'state', 'asked', 'prep', 'document'],
@@ -120,7 +123,6 @@
     intake_submit_attempt: spec(['event_id', 'source_page'], ['intake_step_id'], ['check'], false, ['event_id']),
     intake_submit_success: spec(['event_id', 'source_page'], ['duplicate'], ['check'], true, ['event_id']),
     intake_submit_error: spec(['event_id', 'error_code'], ['source_page', 'intake_step_id'], ['check'], false, ['event_id', 'error_code']),
-    // the assistant funnel: screen → document → details → open. No names, phones or free text.
     assistant_step_view: spec(['assistant_step'], ['damage_case', 'case_stage'], ['assistant'], true, ['assistant_step']),
     assistant_gate_error: spec(['field_id', 'error_code'], [], ['assistant'], false, ['field_id', 'error_code']),
     assistant_gate_submit: spec(['event_id', 'damage_case', 'case_stage'], ['done_count'], ['assistant'], false, ['event_id']),
@@ -270,7 +272,6 @@
     }
   }
 
-  // the only place an event leaves the browser; nothing is sent while every flag is off
   function send(name, event) {
     if (!FEATURE_FLAGS.clarity || TEST_MODE || !consented('analytics') || typeof window.clarity !== 'function') return;
     try {
@@ -282,18 +283,18 @@
     } catch (e) {}
   }
 
-  /* ---------- consent: two separate choices, nothing runs before a "yes" ----------
-     analytics → Microsoft Clarity (usage measurement)
-     ads       → Meta Pixel in the browser + the server copy of the same conversion (CAPI)
-     The record: { v: version, a: 'yes'|'no', m: 'yes'|'no', t: ISO time of the choice } */
   function readRecord() {
     try {
       var v = JSON.parse(window.localStorage.getItem(CONSENT_KEY) || 'null');
       return v && v.v === CONSENT_VERSION && (v.a === 'yes' || v.a === 'no') && (v.m === 'yes' || v.m === 'no') ? v : null;
     } catch (e) { return null; }
   }
-  function writeRecord(analytics, ads) {
+  function writeRecord(analytics, ads, google) {
     var rec = { v: CONSENT_VERSION, a: analytics, m: ads, t: new Date().toISOString() };
+    if (FEATURE_FLAGS.google_ads) {
+      rec.g = google;
+      rec.gv = GOOGLE_ADS_CONSENT_VERSION;
+    }
     try { window.localStorage.setItem(CONSENT_KEY, JSON.stringify(rec)); } catch (e) {}
     return rec;
   }
@@ -303,16 +304,23 @@
     return purpose === 'ads' ? r.m === 'yes' : r.a === 'yes';
   }
   function bannerNeeded() {
-    return (FEATURE_FLAGS.clarity || FEATURE_FLAGS.meta_pixel) && !TEST_MODE && !readRecord();
+    if (TEST_MODE) return false;
+    var record = readRecord();
+    return (!record && (FEATURE_FLAGS.clarity || FEATURE_FLAGS.meta_pixel || FEATURE_FLAGS.google_ads)) ||
+      (FEATURE_FLAGS.google_ads && !!record &&
+        (record.gv !== GOOGLE_ADS_CONSENT_VERSION || (record.g !== 'yes' && record.g !== 'no')));
   }
 
   var consentListeners = [];
   function onConsentChange(fn) { if (typeof fn === 'function') consentListeners.push(fn); }
 
-  function applyChoice(analytics, ads) {
+  function applyChoice(analytics, ads, google) {
     var before = readRecord();
     var hadAds = !!(before && before.m === 'yes');
-    writeRecord(analytics, ads);
+    var hadGoogle = !!(before && before.g === 'yes');
+    writeRecord(analytics, ads, google);
+    if (google === 'yes') loadGoogleAds();
+    else if (hadGoogle) withdrawGoogleAds();
     if (analytics === 'yes') loadClarity();
     if (ads === 'yes') { loadPixel(); }
     else if (hadAds) { withdrawAds(); }
@@ -332,19 +340,28 @@
     var btn = 'min-height:44px;padding:0 18px;border-radius:22px;font:inherit;font-size:15px;font-weight:600;cursor:pointer;';
     var row = 'display:flex;gap:10px;align-items:flex-start;font-size:14px;line-height:1.4;cursor:pointer;';
     var chk = 'width:20px;height:20px;margin:1px 0 0;flex:none;accent-color:#1F8EB1;';
+    var prior = readRecord();
     var html = '<div style="width:100%;max-width:520px;display:grid;gap:10px">' +
       '<p style="margin:0;font-size:14.5px;line-height:1.45">' +
-      (FEATURE_FLAGS.clarity && FEATURE_FLAGS.meta_pixel
+      (FEATURE_FLAGS.google_ads
+        ? 'בחרו אילו כלי מדידה לאפשר. אפשר לסרב, והאתר והטופס ממשיכים לעבוד כרגיל. '
+        : FEATURE_FLAGS.clarity && FEATURE_FLAGS.meta_pixel
         ? 'שתי שאלות קצרות. אפשר לסרב לשתיהן, והאתר והטופס ממשיכים לעבוד כרגיל. '
         : 'שאלה קצרה. אפשר לסרב, והאתר והטופס ממשיכים לעבוד כרגיל. ') +
       '<a href="/legal/#s16" style="color:#ECEEEF;text-decoration:underline">פרטים</a></p>';
     if (FEATURE_FLAGS.clarity) {
-      html += '<label style="' + row + '"><input type="checkbox" data-consent-a style="' + chk + '">' +
+      html += '<label style="' + row + '"><input type="checkbox" data-consent-a' +
+        (prior && prior.a === 'yes' ? ' checked' : '') + ' style="' + chk + '">' +
         '<span><strong>שיפור האתר</strong> · לראות איך משתמשים באתר (Microsoft Clarity), בלי טקסט שהקלדתם.</span></label>';
     }
     if (FEATURE_FLAGS.meta_pixel) {
-      html += '<label style="' + row + '"><input type="checkbox" data-consent-m style="' + chk + '">' +
+      html += '<label style="' + row + '"><input type="checkbox" data-consent-m' +
+        (prior && prior.m === 'yes' ? ' checked' : '') + ' style="' + chk + '">' +
         '<span><strong>מדידת פרסום ב־Meta</strong> · לדווח ל־Meta כשפנייה נשלחת, כדי למדוד אילו מודעות עובדות. כולל עוגיות של Meta, ופרטי קשר מוצפנים אם תשאירו פנייה.</span></label>';
+    }
+    if (FEATURE_FLAGS.google_ads) {
+      html += '<label style="' + row + '"><input type="checkbox" data-consent-g style="' + chk + '">' +
+        '<span><strong>מדידת פרסום ב־Google Ads</strong> · להשתמש בעוגיות ובמזהה קליק כדי למדוד פנייה שנשמרה. הדיווח אינו כולל שם, טלפון, אימייל או תיאור המקרה.</span></label>';
     }
     html += '<div style="display:flex;gap:10px">' +
       '<button type="button" data-consent="save" style="' + btn + 'flex:1;border:0;background:#1F8EB1;color:#080A0C">שמירת הבחירה</button>' +
@@ -356,8 +373,10 @@
       if (!b) return;
       var a = box.querySelector('[data-consent-a]');
       var m = box.querySelector('[data-consent-m]');
+      var g = box.querySelector('[data-consent-g]');
       var save = b.getAttribute('data-consent') === 'save';
-      applyChoice(save && a && a.checked ? 'yes' : 'no', save && m && m.checked ? 'yes' : 'no');
+      applyChoice(save && a && a.checked ? 'yes' : 'no', save && m && m.checked ? 'yes' : 'no',
+        save && g && g.checked ? 'yes' : 'no');
       box.parentNode.removeChild(box);
     });
     document.body.appendChild(box);
@@ -368,11 +387,136 @@
       nodes[i].addEventListener('click', function () {
         var had = readRecord();
         try { window.localStorage.removeItem(CONSENT_KEY); } catch (e) {}
-        // until a new choice is saved nothing new is sent; a previous "yes" to ads is treated as withdrawn
         if (had && had.m === 'yes') withdrawAds();
+        if (had && had.g === 'yes') withdrawGoogleAds();
         consentBanner();
       });
     }
+  }
+
+  function googleAdsIsTest() {
+    if (TEST_MODE || /(?:^|[?&])tv_test=1(?:&|$)/.test(window.location.search)) return true;
+    try { return window.sessionStorage.getItem('tv_test') === '1'; }
+    catch (e) { return false; }
+  }
+
+  function googleAdsConsented() {
+    var record = readRecord();
+    return FEATURE_FLAGS.google_ads && !googleAdsIsTest() && !!record &&
+      record.gv === GOOGLE_ADS_CONSENT_VERSION && record.g === 'yes';
+  }
+
+  function googleAdsClick(params) {
+    for (var i = 0; i < GOOGLE_CLICK_PARAMS.length; i++) {
+      var name = GOOGLE_CLICK_PARAMS[i];
+      var value = params.get(name);
+      if (value && /^[A-Za-z0-9_-]{8,300}$/.test(value)) return [name, value];
+    }
+    return null;
+  }
+
+  var googlePage = new URL(window.location.href);
+  var googleEntryClick = FEATURE_FLAGS.google_ads ? googleAdsClick(googlePage.searchParams) : null;
+  var googleTestAtEntry = googleAdsIsTest();
+
+  function googleAdsLocation() {
+    var location = new URL(googlePage.origin);
+    location.pathname = googlePage.pathname;
+    var click = googleEntryClick;
+    try {
+      if (click) window.sessionStorage.setItem(GOOGLE_CLICK_KEY, click[0] + '=' + click[1]);
+      else click = googleAdsClick(new URLSearchParams(window.sessionStorage.getItem(GOOGLE_CLICK_KEY) || ''));
+    } catch (e) {}
+    if (click) location.searchParams.set(click[0], click[1]);
+    return location.href;
+  }
+
+  if (FEATURE_FLAGS.google_ads && !googleAdsConsented()) {
+    try { window.sessionStorage.removeItem(GOOGLE_CLICK_KEY); } catch (e) {}
+  }
+  if (FEATURE_FLAGS.google_ads) {
+    window.addEventListener('storage', function (event) {
+      if ((event.key === CONSENT_KEY || event.key === null) && !googleAdsConsented()) withdrawGoogleAds();
+    });
+  }
+
+  function googleConsentMode(granted) {
+    if (googleAdsGranted === granted) return;
+    window.gtag('consent', 'update', {
+      ad_storage: granted ? 'granted' : 'denied',
+      ad_user_data: granted ? 'granted' : 'denied',
+      ad_personalization: 'denied',
+      analytics_storage: 'denied'
+    });
+    googleAdsGranted = granted;
+  }
+
+  function loadGoogleAds() {
+    if (googleTestAtEntry || !googleAdsConsented()) return Promise.resolve(false);
+    if (googleAdsReady) {
+      return googleAdsReady.then(function (loaded) {
+        if (loaded && googleAdsConsented()) {
+          if (googleAdsConfigured) googleConsentMode(true);
+          else configureGoogleAds();
+        }
+        return loaded;
+      });
+    }
+    if (typeof window.gtag === 'function' || !document.head) return Promise.resolve(false);
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = function () { window.dataLayer.push(arguments); };
+    window.gtag('consent', 'default', {ad_storage: 'denied', ad_user_data: 'denied',
+      ad_personalization: 'denied', analytics_storage: 'denied'});
+    googleAdsReady = new Promise(function (resolve) {
+      var script = document.createElement('script');
+      script.async = true;
+      script.src = 'https://www.googletagmanager.com/gtag/js?id=' + GOOGLE_ADS_ID;
+      script.onload = function () { resolve(true); };
+      script.onerror = function () { resolve(false); };
+      document.head.appendChild(script);
+    }).then(function (loaded) {
+      if (!loaded || !googleAdsConsented()) return loaded;
+      configureGoogleAds();
+      return true;
+    }, function () { return false; });
+    return googleAdsReady;
+  }
+
+  function configureGoogleAds() {
+    if (googleAdsConfigured || !googleAdsConsented()) return;
+    window.gtag('js', new Date());
+    googleConsentMode(true);
+    window.gtag('config', GOOGLE_ADS_ID, {
+      send_page_view: false,
+      allow_ad_personalization_signals: false,
+      page_location: googleAdsLocation(),
+      page_referrer: ''
+    });
+    googleAdsConfigured = true;
+  }
+
+  function withdrawGoogleAds() {
+    if (googleAdsReady) googleConsentMode(false);
+    try { window.sessionStorage.removeItem(GOOGLE_CLICK_KEY); } catch (e) {}
+    googleEntryClick = null;
+    ['_gcl_aw', '_gcl_gb', '_gcl_dc', '_gcl_au'].forEach(expireCookie);
+  }
+
+  function trackGoogleLead(eventId, route) {
+    if (googleTestAtEntry || !googleAdsConsented() || ['check', 'assistant'].indexOf(route) === -1 ||
+        currentPage() !== route || !/^ev_[0-9a-f]{32}$/.test(eventId) ||
+        googleLeadIds.has(eventId) || !window.crypto || !window.crypto.subtle) return Promise.resolve(false);
+    var input = new TextEncoder().encode('taviv-google-ads-lead:' + eventId);
+    return Promise.all([loadGoogleAds(), window.crypto.subtle.digest('SHA-256', input)]).then(function (results) {
+      if (!results[0] || !googleAdsConsented() || googleLeadIds.has(eventId)) return false;
+      configureGoogleAds();
+      var id = Array.from(new Uint8Array(results[1])).slice(0, 20)
+        .map(function (byte) { return byte.toString(16).padStart(2, '0'); }).join('');
+      window.gtag('event', 'conversion', {send_to: GOOGLE_ADS_ID + '/' + GOOGLE_ADS_LABEL,
+        transaction_id: id, page_location: googleAdsLocation(), page_referrer: ''});
+      googleLeadIds.add(eventId);
+      return true;
+    }).catch(function () { return false; });
   }
 
   function loadClarity() {
@@ -384,13 +528,6 @@
     })(window, document, 'clarity', 'script', CLARITY_PROJECT_ID);
   }
 
-  /* ---------- Meta Pixel: only with advertising consent ----------
-     - automatic events (button text, page metadata) are switched off;
-     - the page address sent to Meta carries no case details: case/state and any other
-       non-campaign parameter is removed from the address bar before the Pixel starts
-       (the section anchor after # is kept; it names a page section, not a person or case);
-     - the only conversion sent is Lead, after the server confirmed the save, with the
-       server's event id, so the browser and server copies are counted once. */
   var pixelStarted = false;
   var CAMPAIGN_PARAMS = /^(utm_(source|medium|campaign|content|term)|fbclid)$/;
 
@@ -413,19 +550,16 @@
     pixelStarted = true;
     var start = function () {
       cleanAddressForPixel();
-      /* eslint-disable */
       !function (f, b, e, v, n, t, s) {
         if (f.fbq) return; n = f.fbq = function () { n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments); };
         if (!f._fbq) f._fbq = n; n.push = n; n.loaded = !0; n.version = '2.0'; n.queue = [];
         t = b.createElement(e); t.async = !0; t.src = v; s = b.getElementsByTagName(e)[0]; s.parentNode.insertBefore(t, s);
       }(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
-      /* eslint-enable */
       window.fbq('consent', 'grant');
       window.fbq('set', 'autoConfig', false, META_PIXEL_ID);
       window.fbq('init', META_PIXEL_ID);
       window.fbq('track', 'PageView');
     };
-    // page scripts read their own parameters first; the address is cleaned after that
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();
   }
@@ -455,8 +589,6 @@
     try { window.localStorage.setItem(AD_LEADS_KEY, JSON.stringify(list.slice(-20))); } catch (e) {}
   }
 
-  // withdrawal: stop the Pixel, remove Meta's cookies, and tell the server so queued and
-  // later reports about leads from this browser are not sent
   function withdrawAds() {
     try { if (typeof window.fbq === 'function') window.fbq('consent', 'revoke'); } catch (e) {}
     expireCookie('_fbp');
@@ -486,7 +618,6 @@
     return m ? decodeURIComponent(m[1]) : '';
   }
 
-  // fields that go with a lead only when the visitor agreed to advertising measurement
   function adLeadFields() {
     var rec = readRecord();
     if (!FEATURE_FLAGS.meta_pixel || !rec || rec.m !== 'yes') {
@@ -506,7 +637,6 @@
     };
   }
 
-  // the browser copy of a saved lead. eventId comes from the server's save acknowledgement.
   function trackLead(eventId, leadId) {
     if (!FEATURE_FLAGS.meta_pixel || TEST_MODE || !consented('ads')) return false;
     if (typeof eventId !== 'string' || !/^ev_[0-9a-f]{32}$/.test(eventId)) return false;
@@ -633,6 +763,8 @@
     version: CONSENT_VERSION,
     analytics: function () { return consented('analytics'); },
     ads: function () { return consented('ads'); },
+    googleAds: googleAdsConsented,
+    trackGoogleLead: trackGoogleLead,
     record: readRecord,
     onChange: onConsentChange,
     adLeadFields: adLeadFields,
@@ -662,6 +794,7 @@
   }
 
   loadClarity();
+  loadGoogleAds();
   loadPixel();
   if (document.body) { consentBanner(); bindConsentReset(); }
   else { document.addEventListener('DOMContentLoaded', function () { consentBanner(); bindConsentReset(); }); }

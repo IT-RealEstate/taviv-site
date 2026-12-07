@@ -1,7 +1,3 @@
-/* העוזר של טביב שמאות.
-   Two questions (where things stand, what was already done) → a short preparation →
-   a document built from the answers. The first part is open; the rest opens once
-   the visitor leaves a name and a phone number. All wording comes from cases/cases.json. */
 (function () {
   'use strict';
 
@@ -13,7 +9,7 @@
   var DEMO = !!PATHS.demo;
   var cfg = window.INTAKE_CONFIG || {};
   var WA_NUMBER = cfg.whatsappNumber || '972552617625';
-  var LEGAL_RELEASE = '2026-11-16.1';          // same notice the /check/ form shows
+  var LEGAL_RELEASE = '2026-12-02.1';          // same notice the /check/ form shows
   var STORE_KEY = 'tv_asst';
   var icon = window.TAVIV_ICON || function () { return ''; };
   var logo = window.TAVIV_LOGO || function () { return ''; };
@@ -21,7 +17,6 @@
   var timers = [];
   function clearTimers() { timers.forEach(function (t) { window.clearTimeout(t); }); timers = []; }
 
-  // counts only: which screen, which kind of damage, which stage. Never names, phones or text.
   function measure(name, params) {
     var M = window.TAVIV_MEASUREMENT;
     if (DEMO || !M || typeof M.trackEvent !== 'function') { return; }
@@ -66,7 +61,6 @@
         st.name = saved.name || ''; st.phone = saved.phone || ''; st.email = saved.email || '';
         st.leadId = saved.leadId || '';
       }
-      // details already typed into the /check/ form in this visit fill in here too
       var draft = JSON.parse(sessionStorage.getItem('intake_draft_v2') || 'null');
       if (draft) {
         if (!st.name && draft.full_name) { st.name = draft.full_name; }
@@ -96,7 +90,6 @@
   function theState() { var c = theCase(); return c ? byId(c.states, st.stateId) : null; }
   function famColor(c) { return (data.families[c.family] || {}).color || '#A7AFB5'; }
 
-  // a ruling is shown only once it was checked against the full text; the demo shows drafts, marked
   function theRuling(c, s) {
     var id = (s && s.ruling) || c.doc.ruling;
     var r = id ? data.rulings[id] : null;
@@ -116,7 +109,6 @@
     return '<div class="asst__case"><span class="asst__case-icon">' + icon(c.icon) + '</span><span>' + esc(c.label) + '</span></div>';
   }
 
-  // the site's accent everywhere; the colour of the kind of damage only on the damage itself
   var ACCENT = '#1F8EB1';
   function show(html, color) {
     clearTimers();
@@ -134,7 +126,6 @@
     location.href = (PATHS.home || '/') + (st.stage ? '?state=' + encodeURIComponent(st.stage) : '') + '#tv-hero';
   }
 
-  /* ---------- only when someone lands here without choosing in the building ---------- */
   function picker() {
     st.caseId = '';
     var tiles = data.cases.map(function (c) {
@@ -152,7 +143,6 @@
     });
   }
 
-  // the home page asks a general "where do things stand"; use it when it points at one answer here
   function start() {
     var c = theCase();
     if (!c) { return picker(); }
@@ -164,7 +154,6 @@
     stateScreen();
   }
 
-  /* ---------- question 1: where things stand, in the words of this kind of damage ---------- */
   function stateScreen() {
     var c = theCase();
     var opts = c.states.map(function (s) {
@@ -181,7 +170,6 @@
     on('[data-pick]', 'click', goHome);
   }
 
-  /* ---------- question 2: what was already done (a question, not a to-do list) ---------- */
   function askedScreen(skippedState) {
     var c = theCase(), s = theState();
     if (!s) { return stateScreen(); }
@@ -217,9 +205,6 @@
     return out;
   }
 
-  /* ---------- preparing the document ----------
-     A short, honest pause: every line names something the document really contains,
-     in the order it is put together. About 3s; about a second with reduced motion. */
   function prepScreen() {
     var c = theCase(), s = theState();
     if (!c) { return picker(); }
@@ -246,7 +231,6 @@
     var items = root.querySelectorAll('.prep__item');
     var tipEl = root.querySelector('[data-tip]');
     var mark = root.querySelector('.tlogo');
-    // about 4.5s: long enough to read the tip
     var step = reduceMotion ? 300 : 635, work = reduceMotion ? 200 : 486;
     if (tipEl) { timers.push(window.setTimeout(function () { tipEl.classList.add('is-on'); }, reduceMotion ? 0 : 200 + step)); }
     Array.prototype.forEach.call(items, function (el, i) {
@@ -258,7 +242,6 @@
     timers.push(window.setTimeout(docScreen, end + (reduceMotion ? 300 : 608)));
   }
 
-  /* ---------- the document ---------- */
   function summaryLines(c, s, parts, withContact) {
     var names = function (list, key) { return list.map(function (a) { return a[key]; }); };
     var lines = ['שלום, זה הסיכום מהעוזר באתר טביב שמאות.'];
@@ -282,7 +265,6 @@
       '<p class="report__lead">' + esc(x.lead) + '</p><p class="report__text">' + esc(x.text) + '</p>');
   }
 
-  // only what matters from where they stand: three dates, one reason to start now
   function timelineHtml(s) {
     var T = data.doc.timeline, x = T && T.stages[s.stage];
     if (!x) { return ''; }
@@ -301,7 +283,6 @@
     var N = data.doc.next;
     if (!N) { return ''; }
     var total = parts.done.length + parts.missing.length;
-    // what they already did is the first step of this one
     var started = parts.done.length && N.started ?
       '<p class="report__lead">' + esc(N.started.replace('{done}', parts.done.length).replace('{total}', total)) + '</p>' : '';
     return block('check', data.doc.sections.next, started +
@@ -335,7 +316,6 @@
     }
     html += timelineHtml(s);
     html += '<section class="report__block"><h2 class="report__label">' + icon('check') + esc(T.appraiser) + '</h2>' +
-      // the whole case, handled on their behalf; the same for every kind of damage
       (data.doc.appraiserLead ? '<p class="report__lead">' + esc(data.doc.appraiserLead) + '</p>' : '') +
       '<ul class="report__list is-fam">' + (data.doc.appraiserSteps || []).slice(0, 3).map(function (t) {
         return '<li>' + icon('tick') + '<span>' + esc(t) + '</span></li>';
@@ -374,7 +354,6 @@
     var N = data.doc.next || {};
     var wa = '<a class="asst__go asst__go--wa" href="' + esc(waUrl(summaryLines(c, s, parts, true))) + '" rel="noopener">' +
       icon('whatsapp') + 'שליחת הסיכום בוואטסאפ</a>';
-    // TAVIV APP takes over the signing and the uploads once its address is set in cases.json
     var app = N.appUrl ? '<a class="asst__go" href="' + esc(N.appUrl + (N.appUrl.indexOf('?') < 0 ? '?' : '&') + 'case=' + encodeURIComponent(c.id) + (st.leadId ? '&lead=' + encodeURIComponent(st.leadId) : '')) + '">' +
       'העלאת תמונות ומסמכים' + icon('arrow') + '</a>' : '';
     return '<p class="gate__open" role="status">' + icon('tick') + 'המסמך פתוח. הפרטים התקבלו.</p>' +
@@ -421,7 +400,6 @@
     bindGate(c, s, parts);
   }
 
-  /* ---------- leaving details opens the rest ---------- */
   function validEmail(raw) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test((raw || '').trim());
   }
@@ -436,8 +414,6 @@
     return 'LD-' + hex;
   }
 
-  // same record the /check/ form saves, so the lead lands in the same place.
-  // Resolves to the backend's answer (saved / already_saved / rejected / failed); never rejects.
   function sendLead(c, s, parts, honeypot) {
     if (DEMO) { return new Promise(function (ok) { window.setTimeout(function () { ok({ state: 'saved', eventId: '' }); }, 500); }); }
     var L = window.TAVIV_LEAD;
@@ -493,7 +469,6 @@
       }
       err.hidden = true;
       st.name = name.value.trim(); st.phone = phone.value.trim(); st.email = email.value.trim();
-      // the id is kept before sending, so a retry or a refresh resends the same lead
       if (!st.leadId) { st.leadId = newLeadId(); }
       save();
       btn.disabled = true; btn.textContent = 'שומרים את הפרטים…';
@@ -506,7 +481,6 @@
           measure('assistant_unlock', where({ done_count: done }));
           return;
         }
-        // not saved: say so, keep everything that was typed, offer a retry and WhatsApp
         btn.disabled = false; btn.textContent = 'לנסות שוב';
         measure('assistant_save_error', { error_code: window.TAVIV_LEAD ? window.TAVIV_LEAD.errorCode(result) : 'unknown_safe' });
         err.innerHTML = esc(result.state === 'rejected'

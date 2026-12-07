@@ -55,7 +55,7 @@
     var STORAGE_KEY = 'intake_draft_v2';
     var LEAD_ID_PATTERN = /^LD-[0-9a-f]{64}$/;
 
-    var LEGAL_RELEASE = '2026-11-16.1';
+    var LEGAL_RELEASE = '2026-12-02.1';
 
     var SUBMIT_TIMEOUT_MS = 15000;
     var RETRY_DELAY_MS = 2000;
@@ -370,15 +370,11 @@
         var payload = buildPayload();
         var L = window.TAVIV_LEAD;
 
-        // Parallel, fire-and-forget copy to Taviv App. Does not affect the Apps Script
-        // outcome below; if the app is unreachable the visitor keeps the WhatsApp path.
-        // The app gets the lead without the advertising-measurement fields.
         if (window.TAVIV_APP_HANDOFF) {
           window.TAVIV_APP_HANDOFF.create(L ? L.withoutMeasurement(payload) : payload);
         }
         if (!L) return false;
 
-        // saved = the backend confirmed THIS lead_id; anything else keeps the form open
         return L.submit(L.withMeasurement(payload)).then(function (result) {
           lastSaveResult = result;
           if (result.state === 'saved' || result.state === 'already_saved') {
@@ -857,7 +853,6 @@
       }
       var appLink = success.querySelector('[data-continue-app]');
       if (appLink && window.TAVIV_APP_HANDOFF) {
-        // Shown only when the app confirmed the lead and returned a valid /start link.
         window.TAVIV_APP_HANDOFF.onDestination(function (url) {
           appLink.setAttribute('href', url);
           appLink.hidden = false;
